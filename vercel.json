@@ -1,0 +1,8 @@
+{
+  "outputDirectory": "public",
+  "functions": {
+    "api/send-telegram.js": {
+      "maxDuration": 15
+    }
+  }
+}
