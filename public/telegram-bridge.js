@@ -7,10 +7,20 @@
   const TOAST_DURATION_MS = 4000;
   const MAX_NETWORK_RETRIES = 1;
   const ALLOWED_PHASE_PATTERN = /High Multiplier Wave/i;
-  const MIN_CONFIDENCE = 90;
+  const ALLOWED_RISK_PATTERN = /^(risky|.*High Roller.*)$/i;
+  const ALLOWED_VOLATILITY_PATTERN = /^(high|.*High\s*\(Spiky\).*)$/i;
+  const MIN_CONFIDENCE_EXCLUSIVE = 92; // Strictly above 92% (93%+)
 
   function isAllowedPhase(dominantPhase) {
     return ALLOWED_PHASE_PATTERN.test(String(dominantPhase || ''));
+  }
+
+  function isAllowedRiskMode(riskMode) {
+    return ALLOWED_RISK_PATTERN.test(String(riskMode || '').trim());
+  }
+
+  function isAllowedVolatility(volatility) {
+    return ALLOWED_VOLATILITY_PATTERN.test(String(volatility || '').trim());
   }
 
   function parseConfidence(raw) {
@@ -20,9 +30,9 @@
     return Number.isFinite(value) ? value : null;
   }
 
-  function meetsConfidenceThreshold(raw, min) {
+  function meetsConfidenceThreshold(raw, minExclusive) {
     const value = parseConfidence(raw);
-    return value !== null && value >= (min !== undefined ? min : MIN_CONFIDENCE);
+    return value !== null && value > (minExclusive !== undefined ? minExclusive : MIN_CONFIDENCE_EXCLUSIVE);
   }
 
   function halveMultiplier(raw) {
@@ -239,6 +249,34 @@
         return { ok: true, status: 'duplicate_skipped', reason: 'client_in_flight' };
       }
 
+      const riskMode = (payload.inputs && payload.inputs.riskMode) || '';
+      if (!isAllowedRiskMode(riskMode)) {
+        const info = {
+          ok: true,
+          status: 'risk_skipped',
+          reason: 'risk_mode_not_high_roller',
+          riskMode,
+        };
+        console.info('[TelegramBridge] Skipped (AI Risk Mode must be High Roller 10x+).', info);
+        dispatchBridgeEvent(win, 'telegram:skipped', info);
+        showToast(doc, `Skipped: Risk ${riskMode || '?'} (need High Roller)`, 'duplicate');
+        return info;
+      }
+
+      const volatility = (payload.inputs && payload.inputs.volatility) || '';
+      if (!isAllowedVolatility(volatility)) {
+        const info = {
+          ok: true,
+          status: 'volatility_skipped',
+          reason: 'volatility_not_high_spiky',
+          volatility,
+        };
+        console.info('[TelegramBridge] Skipped (Session Volatility must be High Spiky).', info);
+        dispatchBridgeEvent(win, 'telegram:skipped', info);
+        showToast(doc, `Skipped: Volatility ${volatility || '?'} (need High Spiky)`, 'duplicate');
+        return info;
+      }
+
       if (!isAllowedPhase(payload.dominantPhase)) {
         const info = {
           ok: true,
@@ -252,17 +290,17 @@
         return info;
       }
 
-      if (!meetsConfidenceThreshold(payload.confidence, MIN_CONFIDENCE)) {
+      if (!meetsConfidenceThreshold(payload.confidence, MIN_CONFIDENCE_EXCLUSIVE)) {
         const info = {
           ok: true,
           status: 'confidence_skipped',
-          reason: 'confidence_below_threshold',
+          reason: 'confidence_not_above_92',
           confidence: payload.confidence,
-          minConfidence: MIN_CONFIDENCE,
+          minConfidenceExclusive: MIN_CONFIDENCE_EXCLUSIVE,
         };
-        console.info('[TelegramBridge] Skipped (confidence below 90%).', info);
+        console.info('[TelegramBridge] Skipped (confidence must be > 92%).', info);
         dispatchBridgeEvent(win, 'telegram:skipped', info);
-        showToast(doc, `Skipped: Confidence ${payload.confidence || '?'} (< 90%)`, 'duplicate');
+        showToast(doc, `Skipped: Confidence ${payload.confidence || '?'} (need > 92%)`, 'duplicate');
         return info;
       }
 
@@ -290,13 +328,22 @@
 
             const data = await response.json().catch(() => ({}));
             if (response.ok && data.ok) {
-              if (data.status === 'phase_skipped' || data.status === 'confidence_skipped') {
+              if (
+                data.status === 'risk_skipped' ||
+                data.status === 'volatility_skipped' ||
+                data.status === 'phase_skipped' ||
+                data.status === 'confidence_skipped'
+              ) {
                 console.info('[TelegramBridge] Skipped by backend filter.', data);
                 dispatchBridgeEvent(win, 'telegram:skipped', data);
                 const reasonLabel =
                   data.status === 'confidence_skipped'
-                    ? `Confidence ${data.confidence || payload.confidence} (< 90%)`
-                    : data.dominantPhase || payload.dominantPhase;
+                    ? `Confidence ${data.confidence || payload.confidence} (need > 92%)`
+                    : data.status === 'risk_skipped'
+                      ? `Risk ${data.riskMode || riskMode} (need High Roller)`
+                      : data.status === 'volatility_skipped'
+                        ? `Volatility ${data.volatility || volatility} (need High Spiky)`
+                        : data.dominantPhase || payload.dominantPhase;
                 showToast(doc, `Skipped: ${reasonLabel}`, 'duplicate');
               } else if (data.status === 'duplicate_skipped') {
                 markSent(fingerprint);
@@ -412,6 +459,8 @@
     extractSignalPayload,
     isCompleteSignal,
     isAllowedPhase,
+    isAllowedRiskMode,
+    isAllowedVolatility,
     parseConfidence,
     meetsConfidenceThreshold,
     halveMultiplier,
